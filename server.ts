@@ -132,9 +132,51 @@ interface CloudflareEmailConfig {
   apiToken: string;
   fromAddress: string;
   fromName: string;
+  inboundSecret?: string;
   autoOrderConfirmation: boolean;
   autoTrackingEmail: boolean;
   autoVoucherWelcome: boolean;
+}
+
+interface MailMessageRecord {
+  id: string;
+  direction: 'inbound' | 'outbound';
+  category: 'inbox' | 'sent' | 'automation';
+  fromAddress: string;
+  fromName?: string;
+  toAddress: string;
+  subject: string;
+  text: string;
+  html?: string;
+  messageId?: string;
+  inReplyTo?: string;
+  orderId?: string;
+  read: boolean;
+  status: 'received' | 'delivered' | 'queued' | 'sent' | 'failed';
+  createdAt: string;
+}
+
+interface CrmContactRecord {
+  email: string;
+  name: string;
+  phone: string;
+  city: string;
+  country: string;
+  tags: string[];
+  notes: string;
+  preferredLeathers: string;
+  unsubscribed?: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+interface EmailAutomationConfig {
+  orderConfirmSubject: string;
+  orderConfirmIntro: string;
+  trackingSubject: string;
+  trackingIntro: string;
+  welcomeSubject: string;
+  welcomeIntro: string;
 }
 
 interface OrderRecord {
@@ -191,6 +233,11 @@ interface StoreState {
   orders: OrderRecord[];
   waitlist: DropWaitlistEntry[];
   newsletter: NewsletterSubscriber[];
+  mailbox: MailMessageRecord[];
+  crmContacts: CrmContactRecord[];
+  emailAutomation: EmailAutomationConfig;
+  analyticsBaselineTs: number;
+  cleanSlateEpoch?: string;
   oneEuroTestProductId: string | null;
   pixelConfig: PixelConfigState;
   exporterSettings: ExporterSettings;
@@ -234,12 +281,33 @@ function createDefaultExporterSettings(): ExporterSettings {
   };
 }
 
+function createDefaultEmailAutomation(): EmailAutomationConfig {
+  return {
+    orderConfirmSubject: 'Deine MRKSHI Bestellbestätigung ({{orderId}})',
+    orderConfirmIntro:
+      'Deine Bestellung ist bezahlt und liegt jetzt in unserem Lederatelier in Marokko zur Qualitäts- & Maßprüfung bereit.',
+    trackingSubject: 'Dein MRKSHI Paket ({{orderId}}) ist unterwegs!',
+    trackingIntro:
+      'Deine handgefertigte Lederjacke hat unsere Endkontrolle bestanden und wurde im Gold-Seidenpapier & Atelier-Karton versendet.',
+    welcomeSubject: 'Dein 10 € MRKSHI Code ({{code}}) & Zugang zur Raritäten-Liste',
+    welcomeIntro:
+      'Willkommen auf der MRKSHI Insider-Liste! Sobald neue Leder-Einzelteile und Sonderhäute im Atelier fertig sind, informieren wir dich zuerst.',
+  };
+}
+
+const CLEAN_SLATE_EPOCH = '2026-11-29-live-zero-v1';
+
 function createDefaultState(): StoreState {
   return {
     products: JSON.parse(JSON.stringify(INITIAL_EIGHT_PRODUCTS)) as JacketProduct[],
     orders: [],
     waitlist: [],
     newsletter: [],
+    mailbox: [],
+    crmContacts: [],
+    emailAutomation: createDefaultEmailAutomation(),
+    analyticsBaselineTs: Date.now(),
+    cleanSlateEpoch: CLEAN_SLATE_EPOCH,
     oneEuroTestProductId: null,
     pixelConfig: {
       pixelId: /^\d{10,20}$/.test(initialPixelId) ? initialPixelId : '',
@@ -255,20 +323,17 @@ function createDefaultState(): StoreState {
     },
     exporterSettings: createDefaultExporterSettings(),
     cloudflareEmail: {
-      provider: cleanEnvSecret(process.env.RESEND_API_KEY)
-        ? 'resend'
-        : cleanEnvSecret(process.env.BREVO_API_KEY)
-        ? 'brevo'
-        : 'resend',
+      provider: 'cloudflare',
       accountId:
         cleanEnvSecret(process.env.CLOUDFLARE_ACCOUNT_ID) || '5e776f999c3f76f4b1bcf03f2147c34d',
       apiToken:
-        cleanEnvSecret(process.env.RESEND_API_KEY) ||
-        cleanEnvSecret(process.env.BREVO_API_KEY) ||
         cleanEnvSecret(process.env.CLOUDFLARE_EMAIL_API_TOKEN) ||
-        cleanEnvSecret(process.env.CLOUDFLARE_API_TOKEN),
+        cleanEnvSecret(process.env.CLOUDFLARE_API_TOKEN) ||
+        cleanEnvSecret(process.env.RESEND_API_KEY) ||
+        cleanEnvSecret(process.env.BREVO_API_KEY),
       fromAddress: cleanEnvSecret(process.env.CLOUDFLARE_EMAIL_FROM) || 'service@mrkshi.com',
       fromName: 'MRKSHI Atelier',
+      inboundSecret: crypto.randomBytes(18).toString('hex'),
       autoOrderConfirmation: true,
       autoTrackingEmail: true,
       autoVoucherWelcome: true,
@@ -411,18 +476,39 @@ function loadStoreState(): StoreState {
         }
         return mergedExp;
       })(),
+      mailbox: Array.isArray(parsed.mailbox) ? parsed.mailbox : [],
+      crmContacts: Array.isArray(parsed.crmContacts) ? parsed.crmContacts : [],
+      emailAutomation: {
+        ...defaults.emailAutomation,
+        ...(parsed.emailAutomation && typeof parsed.emailAutomation === 'object'
+          ? parsed.emailAutomation
+          : {}),
+      },
+      analyticsBaselineTs:
+        typeof parsed.analyticsBaselineTs === 'number' ? parsed.analyticsBaselineTs : 0,
+      cleanSlateEpoch:
+        typeof parsed.cleanSlateEpoch === 'string' ? parsed.cleanSlateEpoch : undefined,
       cloudflareEmail: {
         ...defaults.cloudflareEmail,
         ...(parsed.cloudflareEmail && typeof parsed.cloudflareEmail === 'object'
           ? parsed.cloudflareEmail
           : {}),
+        provider:
+          parsed.cloudflareEmail?.provider === 'resend' ||
+          parsed.cloudflareEmail?.provider === 'brevo' ||
+          parsed.cloudflareEmail?.provider === 'cloudflare'
+            ? parsed.cloudflareEmail.provider
+            : 'cloudflare',
         accountId:
           cleanEnvSecret(process.env.CLOUDFLARE_ACCOUNT_ID) ||
-          (parsed.cloudflareEmail?.accountId ?? ''),
+          parsed.cloudflareEmail?.accountId ||
+          '5e776f999c3f76f4b1bcf03f2147c34d',
         apiToken:
           cleanEnvSecret(process.env.CLOUDFLARE_EMAIL_API_TOKEN) ||
           cleanEnvSecret(process.env.CLOUDFLARE_API_TOKEN) ||
           (parsed.cloudflareEmail?.apiToken ?? ''),
+        inboundSecret:
+          parsed.cloudflareEmail?.inboundSecret || defaults.cloudflareEmail.inboundSecret,
       },
       adminPasswordHash:
         typeof parsed.adminPasswordHash === 'string' ? parsed.adminPasswordHash : null,
@@ -434,6 +520,38 @@ function loadStoreState(): StoreState {
 }
 
 let store: StoreState = loadStoreState();
+
+// One-time clean-slate reset requested by founder so all dashboard & traffic counters start at 0 today
+if (store.cleanSlateEpoch !== CLEAN_SLATE_EPOCH) {
+  try {
+    if (!fs.existsSync(DATA_DIR)) {
+      fs.mkdirSync(DATA_DIR, { recursive: true });
+    }
+    const backupFile = path.resolve(DATA_DIR, 'backup-before-zero-reset.json');
+    fs.writeFileSync(
+      backupFile,
+      JSON.stringify({ backedUpAt: new Date().toISOString(), store, analyticsStore }, null, 2),
+      'utf8'
+    );
+  } catch (err) {
+    console.error('Clean-slate backup warning:', err);
+  }
+  analyticsStore = { events: [] };
+  flushAnalyticsStore();
+  store.orders = [];
+  store.newsletter = [];
+  store.waitlist = [];
+  store.mailbox = [];
+  store.crmContacts = [];
+  store.oneEuroTestProductId = null;
+  store.analyticsBaselineTs = Date.now();
+  store.cleanSlateEpoch = CLEAN_SLATE_EPOCH;
+  try {
+    fs.writeFileSync(STATE_FILE, JSON.stringify(store, null, 2), 'utf8');
+  } catch {
+    // persisted on next write
+  }
+}
 
 function persistStoreState(): void {
   try {
@@ -862,15 +980,9 @@ async function dispatchOrderNotifications(
 function resolveCloudflareEmailCredentials() {
   const cfg = store.cloudflareEmail;
   const provider: 'cloudflare' | 'resend' | 'brevo' =
-    cfg.provider === 'cloudflare' || cfg.provider === 'brevo' || cfg.provider === 'resend'
+    cfg.provider === 'resend' || cfg.provider === 'brevo' || cfg.provider === 'cloudflare'
       ? cfg.provider
-      : cfg.apiToken?.startsWith('re_') || cleanEnvSecret(process.env.RESEND_API_KEY)
-      ? 'resend'
-      : cfg.apiToken?.startsWith('xkeysib-') || cleanEnvSecret(process.env.BREVO_API_KEY)
-      ? 'brevo'
-      : cfg.accountId && cfg.apiToken
-      ? 'cloudflare'
-      : 'resend';
+      : 'cloudflare';
 
   const accountId = (
     cleanEnvSecret(process.env.CLOUDFLARE_ACCOUNT_ID) ||
@@ -878,10 +990,10 @@ function resolveCloudflareEmailCredentials() {
     '5e776f999c3f76f4b1bcf03f2147c34d'
   ).trim();
   const apiToken = (
-    (provider === 'resend' ? cleanEnvSecret(process.env.RESEND_API_KEY) : '') ||
-    (provider === 'brevo' ? cleanEnvSecret(process.env.BREVO_API_KEY) : '') ||
     cleanEnvSecret(process.env.CLOUDFLARE_EMAIL_API_TOKEN) ||
     cleanEnvSecret(process.env.CLOUDFLARE_API_TOKEN) ||
+    (provider === 'resend' ? cleanEnvSecret(process.env.RESEND_API_KEY) : '') ||
+    (provider === 'brevo' ? cleanEnvSecret(process.env.BREVO_API_KEY) : '') ||
     cfg.apiToken ||
     ''
   ).trim();
@@ -889,6 +1001,10 @@ function resolveCloudflareEmailCredentials() {
     .trim()
     .toLowerCase();
   const fromName = (cfg.fromName || 'MRKSHI Atelier').trim();
+  if (!cfg.inboundSecret) {
+    cfg.inboundSecret = crypto.randomBytes(18).toString('hex');
+    persistStoreState();
+  }
   const configured =
     provider === 'cloudflare'
       ? Boolean(accountId && apiToken && fromAddress.includes('@'))
@@ -901,6 +1017,7 @@ function resolveCloudflareEmailCredentials() {
     apiToken,
     fromAddress,
     fromName,
+    inboundSecret: cfg.inboundSecret,
     autoOrderConfirmation: cfg.autoOrderConfirmation !== false,
     autoTrackingEmail: cfg.autoTrackingEmail !== false,
     autoVoucherWelcome: cfg.autoVoucherWelcome !== false,
@@ -915,17 +1032,320 @@ function escapeHtml(raw: string): string {
     .replace(/"/g, '&quot;');
 }
 
+function recordMailboxMessage(msg: Omit<MailMessageRecord, 'id' | 'createdAt'>): MailMessageRecord {
+  const entry: MailMessageRecord = {
+    ...msg,
+    id: `MAIL-${Date.now().toString(36).toUpperCase()}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`,
+    createdAt: new Date().toISOString(),
+  };
+  store.mailbox.unshift(entry);
+  if (store.mailbox.length > 500) {
+    store.mailbox = store.mailbox.slice(0, 500);
+  }
+  persistStoreState();
+  return entry;
+}
+
+function upsertCrmContact(patch: {
+  email: string;
+  name?: string;
+  phone?: string;
+  city?: string;
+  country?: string;
+  addTags?: string[];
+  preferredLeathers?: string;
+  notes?: string;
+}): void {
+  const cleanEmail = (patch.email || '').trim().toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) return;
+  const now = new Date().toISOString();
+  const existing = store.crmContacts.find((c) => c.email === cleanEmail);
+  if (existing) {
+    if (patch.name && (!existing.name || existing.name === cleanEmail.split('@')[0])) {
+      existing.name = patch.name.trim().slice(0, 120);
+    }
+    if (patch.phone && !existing.phone) existing.phone = patch.phone.trim().slice(0, 50);
+    if (patch.city && !existing.city) existing.city = patch.city.trim().slice(0, 80);
+    if (patch.country && !existing.country) existing.country = patch.country.trim().slice(0, 60);
+    if (patch.preferredLeathers) {
+      existing.preferredLeathers = patch.preferredLeathers.trim().slice(0, 260);
+    }
+    if (typeof patch.notes === 'string') {
+      existing.notes = patch.notes.trim().slice(0, 1000);
+    }
+    if (patch.addTags?.length) {
+      existing.tags = Array.from(new Set([...existing.tags, ...patch.addTags])).slice(0, 12);
+    }
+    existing.updatedAt = now;
+  } else {
+    store.crmContacts.unshift({
+      email: cleanEmail,
+      name: (patch.name || cleanEmail.split('@')[0] || '').trim().slice(0, 120),
+      phone: (patch.phone || '').trim().slice(0, 50),
+      city: (patch.city || '').trim().slice(0, 80),
+      country: (patch.country || '').trim().slice(0, 60),
+      tags: Array.from(new Set(patch.addTags ?? [])).slice(0, 12),
+      notes: (patch.notes || '').trim().slice(0, 1000),
+      preferredLeathers: (patch.preferredLeathers || '').trim().slice(0, 260),
+      createdAt: now,
+      updatedAt: now,
+    });
+  }
+}
+
+function decodeMimeWords(str: string): string {
+  return String(str ?? '').replace(
+    /=\?([^?]+)\?([BbQq])\?([^?]*)\?=/g,
+    (_m, _charset, encoding, encoded) => {
+      try {
+        if (String(encoding).toUpperCase() === 'B') {
+          return Buffer.from(encoded, 'base64').toString('utf8');
+        }
+        const qp = String(encoded)
+          .replace(/_/g, ' ')
+          .replace(/=([0-9A-Fa-f]{2})/g, (_x, hex) =>
+            String.fromCharCode(parseInt(hex, 16))
+          );
+        return Buffer.from(qp, 'binary').toString('utf8');
+      } catch {
+        return encoded;
+      }
+    }
+  );
+}
+
+function decodeQuotedPrintableUtf8(input: string): string {
+  const softJoined = input.replace(/=\r?\n/g, '');
+  const bytes: number[] = [];
+  for (let i = 0; i < softJoined.length; i++) {
+    if (softJoined[i] === '=' && /^[0-9A-Fa-f]{2}$/.test(softJoined.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(softJoined.slice(i + 1, i + 3), 16));
+      i += 2;
+    } else {
+      bytes.push(softJoined.charCodeAt(i) & 0xff);
+    }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function parseInboundRawMime(rawMime: string): { fromName: string; text: string } {
+  if (!rawMime) return { fromName: '', text: '' };
+  const splitIdx = rawMime.search(/\r?\n\r?\n/);
+  const headerBlock = splitIdx >= 0 ? rawMime.slice(0, splitIdx) : '';
+  const bodyBlock = splitIdx >= 0 ? rawMime.slice(splitIdx).replace(/^\r?\n\r?\n/, '') : rawMime;
+
+  let fromName = '';
+  const fromMatch = /^From:\s*(.+)$/im.exec(headerBlock);
+  if (fromMatch) {
+    const decodedFrom = decodeMimeWords(fromMatch[1].trim());
+    const namePart = decodedFrom.replace(/<[^>]+>/g, '').replace(/^["']|["']$/g, '').trim();
+    if (namePart && !namePart.includes('@')) fromName = namePart.slice(0, 100);
+  }
+
+  const boundaryMatch = /boundary="?([^";\r\n]+)"?/i.exec(headerBlock);
+  const decodePart = (partHeaders: string, partBody: string): string => {
+    const encMatch = /Content-Transfer-Encoding:\s*([^\r\n]+)/i.exec(partHeaders);
+    const enc = (encMatch?.[1] ?? '').trim().toLowerCase();
+    if (enc === 'base64') {
+      try {
+        return Buffer.from(partBody.replace(/\s+/g, ''), 'base64').toString('utf8');
+      } catch {
+        return partBody;
+      }
+    }
+    if (enc === 'quoted-printable') {
+      return decodeQuotedPrintableUtf8(partBody);
+    }
+    return partBody;
+  };
+
+  if (boundaryMatch) {
+    const boundary = boundaryMatch[1];
+    const parts = bodyBlock.split(`--${boundary}`);
+    let plainCandidate = '';
+    let htmlCandidate = '';
+    for (const part of parts) {
+      const pIdx = part.search(/\r?\n\r?\n/);
+      if (pIdx < 0) continue;
+      const pHead = part.slice(0, pIdx);
+      const pBody = part
+        .slice(pIdx)
+        .replace(/^\r?\n\r?\n/, '')
+        .replace(/--\s*$/, '')
+        .trim();
+      if (/Content-Type:\s*text\/plain/i.test(pHead) && !plainCandidate) {
+        plainCandidate = decodePart(pHead, pBody);
+      } else if (/Content-Type:\s*text\/html/i.test(pHead) && !htmlCandidate) {
+        htmlCandidate = decodePart(pHead, pBody);
+      }
+    }
+    if (plainCandidate.trim()) return { fromName, text: plainCandidate.trim().slice(0, 8000) };
+    if (htmlCandidate.trim()) {
+      const stripped = htmlCandidate
+        .replace(/<style[\s\S]*?<\/style>/gi, '')
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/p>/gi, '\n\n')
+        .replace(/<[^>]+>/g, ' ')
+        .replace(/[ \t]+/g, ' ')
+        .trim();
+      return { fromName, text: stripped.slice(0, 8000) };
+    }
+  }
+
+  const decodedSingle = decodePart(headerBlock, bodyBlock);
+  const cleaned = /Content-Type:\s*text\/html/i.test(headerBlock)
+    ? decodedSingle
+        .replace(/<style[\s\S]*?<\/style>/gi, '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<[^>]+>/g, ' ')
+        .trim()
+    : decodedSingle.trim();
+
+  return { fromName, text: cleaned.slice(0, 8000) };
+}
+
+function buildUnifiedCrmContacts() {
+  const byEmail = new Map<
+    string,
+    {
+      email: string;
+      name: string;
+      phone: string;
+      city: string;
+      country: string;
+      tags: Set<string>;
+      notes: string;
+      preferredLeathers: string;
+      ordersCount: number;
+      totalSpentEur: number;
+      orderedItemsSummary: string[];
+      measurements: string;
+      emailsCount: number;
+      unreadInboundCount: number;
+      lastActivityAt: string;
+    }
+  >();
+
+  const ensure = (rawEmail: string) => {
+    const em = (rawEmail || '').trim().toLowerCase();
+    if (!em || !em.includes('@')) return null;
+    let rec = byEmail.get(em);
+    if (!rec) {
+      rec = {
+        email: em,
+        name: em.split('@')[0],
+        phone: '',
+        city: '',
+        country: '',
+        tags: new Set<string>(),
+        notes: '',
+        preferredLeathers: '',
+        ordersCount: 0,
+        totalSpentEur: 0,
+        orderedItemsSummary: [],
+        measurements: '',
+        emailsCount: 0,
+        unreadInboundCount: 0,
+        lastActivityAt: new Date(0).toISOString(),
+      };
+      byEmail.set(em, rec);
+    }
+    return rec;
+  };
+
+  for (const c of store.crmContacts) {
+    const rec = ensure(c.email);
+    if (!rec) continue;
+    if (c.name) rec.name = c.name;
+    if (c.phone) rec.phone = c.phone;
+    if (c.city) rec.city = c.city;
+    if (c.country) rec.country = c.country;
+    if (c.notes) rec.notes = c.notes;
+    if (c.preferredLeathers) rec.preferredLeathers = c.preferredLeathers;
+    for (const t of c.tags ?? []) rec.tags.add(t);
+    if (c.updatedAt > rec.lastActivityAt) rec.lastActivityAt = c.updatedAt;
+  }
+
+  for (const sub of store.newsletter) {
+    const rec = ensure(sub.email);
+    if (!rec) continue;
+    rec.tags.add('Raritäten-Liste');
+    if (sub.preferredColor && !rec.preferredLeathers) {
+      rec.preferredLeathers = sub.preferredColor;
+    }
+    if (sub.createdAt > rec.lastActivityAt) rec.lastActivityAt = sub.createdAt;
+  }
+
+  for (const ord of store.orders) {
+    const rec = ensure(ord.customerEmail);
+    if (!rec) continue;
+    const cName = ord.shippingAddress?.name || ord.customerName;
+    if (cName) rec.name = cName;
+    const phone = ord.shippingAddress?.phone || ord.whatsappNumber;
+    if (phone && phone !== 'via Stripe Checkout') rec.phone = phone;
+    if (ord.shippingAddress?.city) rec.city = ord.shippingAddress.city;
+    if (ord.shippingAddress?.country) rec.country = ord.shippingAddress.country;
+    if (ord.measurementsSummary) {
+      rec.measurements = ord.measurementsSummary;
+      rec.tags.add('Sondermaß');
+    }
+    if (ord.status === 'paid') {
+      rec.ordersCount += 1;
+      rec.totalSpentEur = Number((rec.totalSpentEur + ord.totalCents / 100).toFixed(2));
+      rec.tags.add('Käufer');
+      if (rec.ordersCount >= 2 || ord.items.reduce((s, i) => s + i.quantity, 0) >= 2) {
+        rec.tags.add('VIP');
+      }
+      for (const it of ord.items) {
+        rec.orderedItemsSummary.push(`${it.name} (${it.colorName}, ${it.sizeLabel})`);
+      }
+    } else {
+      rec.tags.add('Warenkorb/Checkout');
+    }
+    const ts = ord.paidAt ?? ord.createdAt;
+    if (ts > rec.lastActivityAt) rec.lastActivityAt = ts;
+  }
+
+  for (const m of store.mailbox) {
+    const peerEmail = m.direction === 'inbound' ? m.fromAddress : m.toAddress;
+    const rec = ensure(peerEmail);
+    if (!rec) continue;
+    rec.emailsCount += 1;
+    if (m.direction === 'inbound') {
+      rec.tags.add('Posteingang');
+      if (m.fromName && rec.name === rec.email.split('@')[0]) rec.name = m.fromName;
+      if (!m.read) rec.unreadInboundCount += 1;
+    }
+    if (m.createdAt > rec.lastActivityAt) rec.lastActivityAt = m.createdAt;
+  }
+
+  return Array.from(byEmail.values())
+    .map((r) => ({
+      ...r,
+      tags: Array.from(r.tags),
+      orderedItemsSummary: Array.from(new Set(r.orderedItemsSummary)).join(' · '),
+    }))
+    .sort((a, b) => b.lastActivityAt.localeCompare(a.lastActivityAt));
+}
+
 async function sendCloudflareTransactionalEmail(params: {
   to: string;
   subject: string;
   html: string;
   text: string;
+  category?: 'sent' | 'automation';
+  orderId?: string;
+  inReplyTo?: string;
+  customHeaders?: Record<string, string>;
 }): Promise<{ ok: boolean; status?: string; detail: string }> {
   const creds = resolveCloudflareEmailCredentials();
+  const category = params.category ?? 'automation';
   if (!creds.configured) {
     return {
       ok: false,
-      detail: 'E-Mail-Versand noch nicht verbunden (API-Key fehlt im System-Tab).',
+      detail:
+        'Cloudflare Email Sending noch nicht verbunden (bitte API-Token im Tab Postfach / System eintragen).',
     };
   }
   const toClean = params.to.trim().toLowerCase();
@@ -933,7 +1353,23 @@ async function sendCloudflareTransactionalEmail(params: {
     return { ok: false, detail: 'Ungültige Empfänger-E-Mail-Adresse.' };
   }
 
-  // 1. Free-tier Resend.com API (3,000/mo free, 1-click Cloudflare DNS auto-setup, no Workers Paid needed)
+  const logOutbound = (status: MailMessageRecord['status']) => {
+    recordMailboxMessage({
+      direction: 'outbound',
+      category,
+      fromAddress: creds.fromAddress,
+      fromName: creds.fromName,
+      toAddress: toClean,
+      subject: params.subject,
+      text: params.text,
+      html: params.html,
+      inReplyTo: params.inReplyTo,
+      orderId: params.orderId,
+      read: true,
+      status,
+    });
+  };
+
   if (creds.provider === 'resend') {
     try {
       const resp = await fetch('https://api.resend.com/emails', {
@@ -949,18 +1385,22 @@ async function sendCloudflareTransactionalEmail(params: {
           subject: params.subject,
           html: params.html,
           text: params.text,
+          ...(params.customHeaders ? { headers: params.customHeaders } : {}),
         }),
       });
       const raw = await resp.text();
       if (!resp.ok) {
+        logOutbound('failed');
         return { ok: false, detail: `Resend API (${resp.status}): ${raw.slice(0, 180)}` };
       }
+      logOutbound('sent');
       return {
         ok: true,
         status: 'sent',
-        detail: `Gesendet an ${toClean} über Resend (${creds.fromAddress})`,
+        detail: `Gesendet an ${toClean} über ${creds.fromAddress}`,
       };
     } catch (err) {
+      logOutbound('failed');
       return {
         ok: false,
         detail: err instanceof Error ? err.message : 'Netzwerkfehler zu Resend API.',
@@ -968,7 +1408,6 @@ async function sendCloudflareTransactionalEmail(params: {
     }
   }
 
-  // 2. Free-tier Brevo API (300/day free + supports Raritäten newsletters)
   if (creds.provider === 'brevo') {
     try {
       const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
@@ -989,14 +1428,17 @@ async function sendCloudflareTransactionalEmail(params: {
       });
       const raw = await resp.text();
       if (!resp.ok) {
+        logOutbound('failed');
         return { ok: false, detail: `Brevo API (${resp.status}): ${raw.slice(0, 180)}` };
       }
+      logOutbound('sent');
       return {
         ok: true,
         status: 'sent',
-        detail: `Gesendet an ${toClean} über Brevo (${creds.fromAddress})`,
+        detail: `Gesendet an ${toClean} über ${creds.fromAddress}`,
       };
     } catch (err) {
+      logOutbound('failed');
       return {
         ok: false,
         detail: err instanceof Error ? err.message : 'Netzwerkfehler zu Brevo API.',
@@ -1004,7 +1446,13 @@ async function sendCloudflareTransactionalEmail(params: {
     }
   }
 
-  // 3. Native Cloudflare Email Sending REST API (requires Cloudflare Workers Paid $5/mo)
+  // Primary: Native Cloudflare Email Sending REST API ($5/mo Workers Paid)
+  const extraHeaders: Record<string, string> = { ...(params.customHeaders ?? {}) };
+  if (params.inReplyTo) {
+    extraHeaders['In-Reply-To'] = params.inReplyTo;
+    extraHeaders['References'] = params.inReplyTo;
+  }
+
   try {
     const resp = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(creds.accountId)}/email/sending/send`,
@@ -1024,6 +1472,7 @@ async function sendCloudflareTransactionalEmail(params: {
           subject: params.subject,
           html: params.html,
           text: params.text,
+          ...(Object.keys(extraHeaders).length > 0 ? { headers: extraHeaders } : {}),
         }),
       }
     );
@@ -1050,11 +1499,13 @@ async function sendCloudflareTransactionalEmail(params: {
         rawText.slice(0, 180) ||
         `HTTP ${resp.status}`;
       console.error('[Cloudflare Email Sending Error]', resp.status, errMsg);
+      logOutbound('failed');
       return { ok: false, detail: `Cloudflare API (${resp.status}): ${errMsg}` };
     }
 
     const bounced = parsed.result?.permanent_bounces ?? [];
     if (bounced.length > 0) {
+      logOutbound('failed');
       return {
         ok: false,
         status: 'bounced',
@@ -1065,6 +1516,7 @@ async function sendCloudflareTransactionalEmail(params: {
     const delivered = parsed.result?.delivered ?? [];
     const queued = parsed.result?.queued ?? [];
     const status = delivered.length > 0 ? 'delivered' : queued.length > 0 ? 'queued' : 'sent';
+    logOutbound(status);
     return {
       ok: true,
       status,
@@ -1075,6 +1527,7 @@ async function sendCloudflareTransactionalEmail(params: {
     };
   } catch (err) {
     console.error('[Cloudflare Email Network Error]', err);
+    logOutbound('failed');
     return {
       ok: false,
       detail: err instanceof Error ? err.message : 'Netzwerkfehler zu Cloudflare Email API.',
@@ -1089,10 +1542,20 @@ async function sendOrderConfirmationEmail(
     return { ok: false, detail: 'Keine Kunden-E-Mail in der Bestellung hinterlegt.' };
   }
   const exp = store.exporterSettings;
+  const autoCfg = store.emailAutomation;
   const totalEur = (order.totalCents / 100).toFixed(2).replace('.', ',');
   const greetingName =
     order.shippingAddress?.name || order.customerName || 'MRKSHI Kunde';
   const returnInfo = `${exp.returnNameDe}, ${exp.returnStreetDe}, ${exp.returnCityZipDe}`;
+
+  upsertCrmContact({
+    email: order.customerEmail,
+    name: greetingName !== 'MRKSHI Kunde' ? greetingName : undefined,
+    phone: order.shippingAddress?.phone || order.whatsappNumber,
+    city: order.shippingAddress?.city,
+    country: order.shippingAddress?.country,
+    addTags: ['Käufer'],
+  });
 
   const itemsText = order.items
     .map(
@@ -1120,12 +1583,16 @@ async function sendOrderConfirmationEmail(
     )
     .join('');
 
-  const subject = `Deine MRKSHI Bestellbestätigung (${order.id})`;
+  const subject = (autoCfg.orderConfirmSubject || 'Deine MRKSHI Bestellbestätigung ({{orderId}})')
+    .replace(/\{\{orderId\}\}/g, order.id);
+  const introLine =
+    autoCfg.orderConfirmIntro ||
+    'Deine Bestellung ist bezahlt und liegt jetzt in unserem Atelier in Marokko zur Qualitäts- & Maßprüfung bereit.';
+
   const text = [
     `Hallo ${greetingName},`,
     ``,
-    `vielen Dank für deine Bestellung bei MRKSHI (${order.id})!`,
-    `Unsere Meister-Schneider im Lederatelier in Marokko bereiten deine Jacke jetzt vor.`,
+    introLine,
     ``,
     `DEINE BESTELLUNG (${order.id}):`,
     itemsText,
@@ -1152,7 +1619,7 @@ async function sendOrderConfirmationEmail(
     </div>
     <div style="padding:26px;font-size:14px;line-height:1.6">
       <h2 style="margin:0 0 12px;font-size:20px">Vielen Dank für deine Bestellung, ${escapeHtml(greetingName)}!</h2>
-      <p style="margin:0 0 16px;color:#333">Deine Bestellung <strong>${escapeHtml(order.id)}</strong> ist bezahlt und liegt jetzt in unserem Atelier in Marokko zur Qualitäts- &amp; Maßprüfung bereit.</p>
+      <p style="margin:0 0 16px;color:#333">${escapeHtml(introLine)}</p>
       <table style="width:100%;border-collapse:collapse;margin:16px 0">${itemsHtml}</table>
       ${
         order.measurementsSummary
@@ -1176,6 +1643,8 @@ async function sendOrderConfirmationEmail(
     subject,
     html,
     text,
+    category: 'automation',
+    orderId: order.id,
   });
   if (res.ok) {
     order.emailSent = true;
@@ -1191,6 +1660,7 @@ async function sendOrderTrackingEmail(
     return { ok: false, detail: 'Keine Kunden-E-Mail hinterlegt.' };
   }
   const exp = store.exporterSettings;
+  const autoCfg = store.emailAutomation;
   const carrier = order.carrier || 'DHL Express';
   const trk = (order.trackingNumber || '').trim();
   const trackUrl = trk
@@ -1201,11 +1671,16 @@ async function sendOrderTrackingEmail(
   const greetingName =
     order.shippingAddress?.name || order.customerName || 'MRKSHI Kunde';
 
-  const subject = `Dein MRKSHI Paket (${order.id}) ist unterwegs!`;
+  const subject = (autoCfg.trackingSubject || 'Dein MRKSHI Paket ({{orderId}}) ist unterwegs!')
+    .replace(/\{\{orderId\}\}/g, order.id);
+  const introLine =
+    autoCfg.trackingIntro ||
+    'Deine handgefertigte Lederjacke hat unsere Endkontrolle bestanden und wurde im Seidenpapier & Atelier-Karton versendet.';
+
   const text = [
     `Hallo ${greetingName},`,
     ``,
-    `gute Nachrichten: Deine handgefertigte MRKSHI Lederjacke (${order.id}) wurde versendet!`,
+    introLine,
     `Versanddienstleister: ${carrier}`,
     trk ? `Sendungsnummer: ${trk}` : '',
     trk ? `Live-Sendungsverfolgung: ${trackUrl}` : '',
@@ -1223,7 +1698,7 @@ async function sendOrderTrackingEmail(
     </div>
     <div style="padding:26px;font-size:14px;line-height:1.6">
       <h2 style="margin:0 0 12px;font-size:20px">Dein MRKSHI Paket ist auf dem Weg, ${escapeHtml(greetingName)}!</h2>
-      <p style="margin:0 0 16px;color:#333">Deine Lederjacke hat unsere Endkontrolle bestanden und wurde im Seidenpapier &amp; Atelier-Karton an <strong>${escapeHtml(carrier)}</strong> übergeben.</p>
+      <p style="margin:0 0 16px;color:#333">${escapeHtml(introLine)}</p>
       ${
         trk
           ? `<div style="padding:14px 16px;background:#F8F8F8;border:1.5px solid #000;margin:16px 0">
@@ -1242,6 +1717,8 @@ async function sendOrderTrackingEmail(
     subject,
     html,
     text,
+    category: 'automation',
+    orderId: order.id,
   });
   if (res.ok) {
     order.trackingEmailSent = true;
@@ -1399,6 +1876,111 @@ async function startServer() {
         const msg = err instanceof Error ? err.message : 'Ungültige Webhook-Signatur.';
         res.status(400).json({ error: msg });
       }
+    }
+  );
+
+  // Inbound Email Webhook for Cloudflare Email Routing Worker -> MRKSHI Admin Postfach & CRM
+  app.post(
+    '/api/webhooks/inbound-email',
+    express.json({ limit: '2mb' }),
+    async (req: Request, res: Response) => {
+      const creds = resolveCloudflareEmailCredentials();
+      const headerSecret =
+        (typeof req.headers['x-mrkshi-inbound-secret'] === 'string'
+          ? req.headers['x-mrkshi-inbound-secret'].trim()
+          : '') ||
+        (typeof req.query.secret === 'string' ? req.query.secret.trim() : '');
+
+      if (!creds.inboundSecret || !headerSecret || !verifyPlainSecret(headerSecret, creds.inboundSecret)) {
+        res.status(401).json({ error: 'Ungültiges Inbound-Secret.' });
+        return;
+      }
+
+      const body = (req.body ?? {}) as {
+        from?: unknown;
+        fromName?: unknown;
+        to?: unknown;
+        subject?: unknown;
+        text?: unknown;
+        html?: unknown;
+        rawMime?: unknown;
+        messageId?: unknown;
+        inReplyTo?: unknown;
+      };
+
+      const rawFrom = typeof body.from === 'string' ? body.from.trim() : '';
+      const emailMatch = /([a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,})/.exec(rawFrom);
+      const fromAddress = (emailMatch ? emailMatch[1] : rawFrom).toLowerCase().slice(0, 120);
+      if (!fromAddress || !fromAddress.includes('@')) {
+        res.status(400).json({ error: 'Ungültiger Absender.' });
+        return;
+      }
+
+      const rawSubject =
+        typeof body.subject === 'string' ? decodeMimeWords(body.subject).trim() : '(Kein Betreff)';
+      const parsedMime =
+        typeof body.rawMime === 'string' && body.rawMime.length > 0
+          ? parseInboundRawMime(body.rawMime)
+          : { fromName: '', text: '' };
+
+      const fromName =
+        (typeof body.fromName === 'string' && body.fromName.trim()) ||
+        parsedMime.fromName ||
+        fromAddress.split('@')[0];
+      const textBody =
+        (typeof body.text === 'string' && body.text.trim()) ||
+        parsedMime.text ||
+        '(Kein Textinhalt)';
+      const toAddress =
+        (typeof body.to === 'string' && body.to.trim().toLowerCase()) || creds.fromAddress;
+      const messageId =
+        typeof body.messageId === 'string' ? body.messageId.trim().slice(0, 180) : '';
+      const inReplyTo =
+        typeof body.inReplyTo === 'string' ? body.inReplyTo.trim().slice(0, 180) : '';
+
+      const orderTagMatch = /\b(MRK-\d{3,8})\b/i.exec(`${rawSubject} ${textBody}`);
+      const matchedOrder = orderTagMatch
+        ? store.orders.find((o) => o.id.toUpperCase() === orderTagMatch[1].toUpperCase())
+        : store.orders.find((o) => o.customerEmail.toLowerCase() === fromAddress);
+
+      upsertCrmContact({
+        email: fromAddress,
+        name: fromName,
+        addTags: ['Posteingang'],
+      });
+
+      const savedMsg = recordMailboxMessage({
+        direction: 'inbound',
+        category: 'inbox',
+        fromAddress,
+        fromName,
+        toAddress,
+        subject: rawSubject.slice(0, 220),
+        text: textBody.slice(0, 8000),
+        messageId: messageId || undefined,
+        inReplyTo: inReplyTo || undefined,
+        orderId: matchedOrder?.id,
+        read: false,
+        status: 'received',
+      });
+
+      const tgToken = cleanEnvSecret(process.env.TELEGRAM_BOT_TOKEN);
+      const tgChatId = cleanEnvSecret(process.env.TELEGRAM_CHAT_ID);
+      if (tgToken && tgChatId) {
+        fetch(`https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            chat_id: tgChatId,
+            text: `📩 NEUE E-MAIL IM MRKSHI POSTFACH\nVon: ${fromName} <${fromAddress}>\nBetreff: ${savedMsg.subject}${
+              matchedOrder ? `\nBestellung: ${matchedOrder.id}` : ''
+            }\n\n${savedMsg.text.slice(0, 450)}`,
+            disable_web_page_preview: true,
+          }),
+        }).catch(() => {});
+      }
+
+      res.json({ ok: true, id: savedMsg.id });
     }
   );
 
@@ -2497,6 +3079,10 @@ async function startServer() {
       : 'unset';
 
     const cfEmail = resolveCloudflareEmailCredentials();
+    const unreadMailCount = store.mailbox.filter(
+      (m) => m.direction === 'inbound' && !m.read
+    ).length;
+    const crmContactsList = buildUnifiedCrmContacts();
 
     res.json({
       products: store.products,
@@ -2504,6 +3090,8 @@ async function startServer() {
       newsletter: store.newsletter,
       oneEuroTestProductId: store.oneEuroTestProductId,
       exporterSettings: store.exporterSettings,
+      unreadMailCount,
+      crmCount: crmContactsList.length,
       cloudflareEmail: {
         provider: cfEmail.provider,
         configured: cfEmail.configured,
@@ -2511,6 +3099,7 @@ async function startServer() {
         hasApiToken: Boolean(cfEmail.apiToken),
         fromAddress: cfEmail.fromAddress,
         fromName: cfEmail.fromName,
+        inboundSecret: cfEmail.inboundSecret,
         autoOrderConfirmation: cfEmail.autoOrderConfirmation,
         autoTrackingEmail: cfEmail.autoTrackingEmail,
         autoVoucherWelcome: cfEmail.autoVoucherWelcome,
@@ -2955,12 +3544,14 @@ async function startServer() {
 
     const daysParam = Number(req.query.days) || 0;
     const now = Date.now();
-    const cutoffTs =
+    const baselineTs = store.analyticsBaselineTs || 0;
+    const rawCutoff =
       daysParam > 0
         ? daysParam === 1
           ? new Date(new Date().toISOString().slice(0, 10) + 'T00:00:00.000Z').getTime()
           : now - daysParam * 24 * 60 * 60 * 1000
         : 0;
+    const cutoffTs = Math.max(rawCutoff, baselineTs);
 
     const filteredEvents = cutoffTs
       ? analyticsStore.events.filter((e) => e.ts >= cutoffTs)
@@ -3093,6 +3684,7 @@ async function startServer() {
       });
     }
     for (const ev of analyticsStore.events) {
+      if (baselineTs && ev.ts < baselineTs) continue;
       const slot = dailyMap.get(ev.day);
       if (!slot) continue;
       if (ev.type !== 'purchase') slot.visitorsSet.add(ev.sid);
@@ -3102,6 +3694,8 @@ async function startServer() {
     }
     for (const ord of store.orders) {
       if (ord.status !== 'paid') continue;
+      const ordTs = new Date(ord.paidAt ?? ord.createdAt).getTime();
+      if (baselineTs && ordTs < baselineTs) continue;
       const d = (ord.paidAt ?? ord.createdAt).slice(0, 10);
       const slot = dailyMap.get(d);
       if (slot) {
@@ -3173,13 +3767,349 @@ async function startServer() {
       ),
       daily,
       recentEvents: filteredEvents.slice(-25).reverse(),
+      baselineAt: baselineTs ? new Date(baselineTs).toISOString() : null,
     });
   });
 
-  app.post('/api/admin/analytics/reset', requireAdminAuth, (_req: Request, res: Response) => {
+  app.post('/api/admin/analytics/reset', requireAdminAuth, (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as { resetAllRecords?: unknown };
+    try {
+      if (!fs.existsSync(DATA_DIR)) fs.mkdirSync(DATA_DIR, { recursive: true });
+      fs.writeFileSync(
+        path.resolve(DATA_DIR, 'backup-manual-reset.json'),
+        JSON.stringify({ backedUpAt: new Date().toISOString(), store, analyticsStore }, null, 2),
+        'utf8'
+      );
+    } catch {
+      // non-fatal
+    }
+
     analyticsStore = { events: [] };
     scheduleAnalyticsSave(true);
-    res.json({ ok: true });
+    store.analyticsBaselineTs = Date.now();
+
+    if (body.resetAllRecords === true) {
+      store.orders = [];
+      store.newsletter = [];
+      store.waitlist = [];
+      store.mailbox = [];
+      store.crmContacts = [];
+    }
+    persistStoreState();
+
+    res.json({
+      ok: true,
+      baselineAt: new Date(store.analyticsBaselineTs).toISOString(),
+      message:
+        body.resetAllRecords === true
+          ? 'Komplettes Dashboard (Analyse, Test-Bestellungen, Postfach & CRM) auf 0 zurückgesetzt — Zählung läuft frisch ab jetzt!'
+          : 'Alle Traffic- & Analyse-Zähler auf 0 gesetzt — es wird ab sofort nur neuer Traffic gezählt!',
+    });
+  });
+
+  // --- Admin Postfach (Mailbox), Kunden-CRM & E-Mail-Automatisierung Endpoints ---
+  app.get('/api/admin/crm-mailbox', requireAdminAuth, (_req: Request, res: Response) => {
+    const creds = resolveCloudflareEmailCredentials();
+    const contacts = buildUnifiedCrmContacts();
+    const unreadCount = store.mailbox.filter((m) => m.direction === 'inbound' && !m.read).length;
+    res.json({
+      mailbox: store.mailbox,
+      unreadCount,
+      contacts,
+      automation: store.emailAutomation,
+      inboundSecret: creds.inboundSecret,
+      fromAddress: creds.fromAddress,
+      configured: creds.configured,
+    });
+  });
+
+  app.post('/api/admin/mailbox/send', requireAdminAuth, async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      to?: unknown;
+      subject?: unknown;
+      text?: unknown;
+      replyToId?: unknown;
+      orderId?: unknown;
+    };
+    const to = typeof body.to === 'string' ? body.to.trim().toLowerCase() : '';
+    const subject = typeof body.subject === 'string' ? body.subject.trim().slice(0, 200) : '';
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 8000) : '';
+    if (!to || !to.includes('@') || !subject || !text) {
+      res.status(400).json({ error: 'Bitte Empfänger, Betreff und Nachricht ausfüllen.' });
+      return;
+    }
+
+    const replyOrig =
+      typeof body.replyToId === 'string'
+        ? store.mailbox.find((m) => m.id === body.replyToId)
+        : undefined;
+    const exp = store.exporterSettings;
+    const htmlBody = text
+      .split('\n')
+      .map((line) => escapeHtml(line))
+      .join('<br/>');
+
+    const html = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#111;background:#fff;border:2px solid #000">
+      <div style="background:#0B0B0B;color:#fff;padding:18px 24px;border-bottom:2px solid #D6B370">
+        <div style="font-size:22px;font-weight:900;letter-spacing:0.08em">MRKSHI</div>
+        <div style="font-size:11px;color:#D6B370;letter-spacing:0.14em;text-transform:uppercase;margin-top:3px">Lederatelier · Persönliche Nachricht</div>
+      </div>
+      <div style="padding:24px;font-size:14px;line-height:1.65">${htmlBody}</div>
+      <div style="padding:12px 24px;background:#F8F8F8;border-top:1px solid #E5E5E5;font-size:11.5px;color:#555">
+        <strong>${escapeHtml(exp.companyName)}</strong> · ${escapeHtml(exp.cityZip)}, ${escapeHtml(exp.country)} · <a href="https://www.mrkshi.com" style="color:#000">www.mrkshi.com</a>
+      </div>
+    </div>`;
+
+    const sendRes = await sendCloudflareTransactionalEmail({
+      to,
+      subject,
+      html,
+      text,
+      category: 'sent',
+      inReplyTo: replyOrig?.messageId,
+      orderId: typeof body.orderId === 'string' ? body.orderId : replyOrig?.orderId,
+    });
+
+    if (!sendRes.ok) {
+      res.status(400).json({ error: sendRes.detail, mailbox: store.mailbox });
+      return;
+    }
+
+    if (replyOrig) {
+      replyOrig.read = true;
+    }
+    upsertCrmContact({ email: to, addTags: ['Angeschrieben'] });
+    persistStoreState();
+
+    res.json({
+      ok: true,
+      mailbox: store.mailbox,
+      contacts: buildUnifiedCrmContacts(),
+      unreadCount: store.mailbox.filter((m) => m.direction === 'inbound' && !m.read).length,
+      message: sendRes.detail,
+    });
+  });
+
+  app.patch('/api/admin/mailbox/:id', requireAdminAuth, (req: Request, res: Response) => {
+    const msg = store.mailbox.find((m) => m.id === req.params.id);
+    if (!msg) {
+      res.status(404).json({ error: 'Nachricht nicht gefunden.' });
+      return;
+    }
+    const body = (req.body ?? {}) as { read?: unknown };
+    if (typeof body.read === 'boolean') {
+      msg.read = body.read;
+      persistStoreState();
+    }
+    res.json({
+      ok: true,
+      mailbox: store.mailbox,
+      unreadCount: store.mailbox.filter((m) => m.direction === 'inbound' && !m.read).length,
+    });
+  });
+
+  app.delete('/api/admin/mailbox/:id', requireAdminAuth, (req: Request, res: Response) => {
+    store.mailbox = store.mailbox.filter((m) => m.id !== req.params.id);
+    persistStoreState();
+    res.json({
+      ok: true,
+      mailbox: store.mailbox,
+      unreadCount: store.mailbox.filter((m) => m.direction === 'inbound' && !m.read).length,
+    });
+  });
+
+  app.put('/api/admin/crm/contact', requireAdminAuth, (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      email?: unknown;
+      name?: unknown;
+      phone?: unknown;
+      city?: unknown;
+      country?: unknown;
+      tags?: unknown;
+      notes?: unknown;
+      preferredLeathers?: unknown;
+    };
+    const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Gültige E-Mail-Adresse erforderlich.' });
+      return;
+    }
+    const tags = Array.isArray(body.tags)
+      ? body.tags.filter((t): t is string => typeof t === 'string' && t.trim().length > 0).map((t) => t.trim().slice(0, 30))
+      : undefined;
+
+    upsertCrmContact({
+      email,
+      name: typeof body.name === 'string' ? body.name : undefined,
+      phone: typeof body.phone === 'string' ? body.phone : undefined,
+      city: typeof body.city === 'string' ? body.city : undefined,
+      country: typeof body.country === 'string' ? body.country : undefined,
+      preferredLeathers: typeof body.preferredLeathers === 'string' ? body.preferredLeathers : undefined,
+      notes: typeof body.notes === 'string' ? body.notes : undefined,
+      addTags: tags,
+    });
+    if (tags) {
+      const found = store.crmContacts.find((c) => c.email === email);
+      if (found) found.tags = tags;
+    }
+    persistStoreState();
+
+    res.json({
+      ok: true,
+      contacts: buildUnifiedCrmContacts(),
+      message: `Kundenakte (${email}) gespeichert.`,
+    });
+  });
+
+  app.delete('/api/admin/crm/contact', requireAdminAuth, (req: Request, res: Response) => {
+    const email = typeof req.query.email === 'string' ? req.query.email.trim().toLowerCase() : '';
+    store.crmContacts = store.crmContacts.filter((c) => c.email !== email);
+    store.newsletter = store.newsletter.filter((n) => n.email !== email);
+    persistStoreState();
+    res.json({ ok: true, contacts: buildUnifiedCrmContacts() });
+  });
+
+  app.get('/api/admin/crm/export-csv', requireAdminAuth, (_req: Request, res: Response) => {
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const contacts = buildUnifiedCrmContacts();
+    const rows = [
+      'Name,Email,Telefon,Stadt,Land,Tags,Bestellungen,Umsatz_EUR,Gekaufte_Modelle,Masse,Gesuchte_Leder_Raritaeten,Notizen,Letzte_Aktivitaet',
+      ...contacts.map((c) =>
+        [
+          esc(c.name),
+          esc(c.email),
+          esc(c.phone),
+          esc(c.city),
+          esc(c.country),
+          esc(c.tags.join(' | ')),
+          esc(c.ordersCount),
+          esc(c.totalSpentEur.toFixed(2)),
+          esc(c.orderedItemsSummary),
+          esc(c.measurements),
+          esc(c.preferredLeathers),
+          esc(c.notes),
+          esc(c.lastActivityAt),
+        ].join(',')
+      ),
+    ];
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="mrkshi-kunden-crm.csv"');
+    res.send(rows.join('\n'));
+  });
+
+  app.put('/api/admin/email-automation', requireAdminAuth, (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as Partial<Record<keyof EmailAutomationConfig, unknown>>;
+    const cur = store.emailAutomation;
+    const clean = (v: unknown, fb: string, max = 260) =>
+      typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : fb;
+
+    store.emailAutomation = {
+      orderConfirmSubject: clean(body.orderConfirmSubject, cur.orderConfirmSubject, 160),
+      orderConfirmIntro: clean(body.orderConfirmIntro, cur.orderConfirmIntro, 400),
+      trackingSubject: clean(body.trackingSubject, cur.trackingSubject, 160),
+      trackingIntro: clean(body.trackingIntro, cur.trackingIntro, 400),
+      welcomeSubject: clean(body.welcomeSubject, cur.welcomeSubject, 160),
+      welcomeIntro: clean(body.welcomeIntro, cur.welcomeIntro, 400),
+    };
+    persistStoreState();
+    res.json({
+      ok: true,
+      automation: store.emailAutomation,
+      message: 'Automatisierungs-Texte gespeichert.',
+    });
+  });
+
+  app.post('/api/admin/email-automation/broadcast', requireAdminAuth, async (req: Request, res: Response) => {
+    const body = (req.body ?? {}) as {
+      segment?: unknown;
+      subject?: unknown;
+      text?: unknown;
+      ctaLabel?: unknown;
+      ctaUrl?: unknown;
+    };
+    const subject = typeof body.subject === 'string' ? body.subject.trim().slice(0, 180) : '';
+    const text = typeof body.text === 'string' ? body.text.trim().slice(0, 6000) : '';
+    const ctaLabel =
+      typeof body.ctaLabel === 'string' && body.ctaLabel.trim()
+        ? body.ctaLabel.trim().slice(0, 60)
+        : 'Neue Leder-Stücke ansehen →';
+    const ctaUrl =
+      typeof body.ctaUrl === 'string' && body.ctaUrl.trim().startsWith('http')
+        ? body.ctaUrl.trim().slice(0, 260)
+        : 'https://www.mrkshi.com/#newsletter';
+
+    if (!subject || !text) {
+      res.status(400).json({ error: 'Bitte Betreff und Nachricht eingeben.' });
+      return;
+    }
+
+    const allContacts = buildUnifiedCrmContacts();
+    const targets = allContacts
+      .filter((c) => {
+        if (body.segment === 'buyers') return c.ordersCount > 0;
+        if (body.segment === 'rarities') return c.tags.includes('Raritäten-Liste');
+        return true;
+      })
+      .slice(0, 80);
+
+    if (targets.length === 0) {
+      res.status(400).json({ error: 'Noch keine Kontakte in diesem Segment vorhanden.' });
+      return;
+    }
+
+    let sentOk = 0;
+    let failed = 0;
+    const exp = store.exporterSettings;
+    const htmlParagraphs = text
+      .split('\n')
+      .map((l) => escapeHtml(l))
+      .join('<br/>');
+
+    for (const target of targets) {
+      const personalGreeting = target.name ? `Hallo ${target.name},` : 'Hallo,';
+      const fullText = `${personalGreeting}\n\n${text}\n\n${ctaLabel}: ${ctaUrl}\n\nAbmelden: Antworte kurz mit STOP an ${exp.email}`;
+      const fullHtml = `<div style="font-family:Arial,Helvetica,sans-serif;max-width:600px;margin:0 auto;color:#111;background:#fff;border:2px solid #000">
+        <div style="background:#0B0B0B;color:#fff;padding:20px 24px;border-bottom:2px solid #D6B370">
+          <div style="font-size:22px;font-weight:900;letter-spacing:0.08em">MRKSHI</div>
+          <div style="font-size:11px;color:#D6B370;letter-spacing:0.14em;text-transform:uppercase;margin-top:4px">Atelier Insider · Neue Leder-Raritäten</div>
+        </div>
+        <div style="padding:24px;font-size:14px;line-height:1.65">
+          <p style="margin:0 0 12px"><strong>${escapeHtml(personalGreeting)}</strong></p>
+          <div>${htmlParagraphs}</div>
+          <p style="margin:20px 0 0"><a href="${escapeHtml(ctaUrl)}" style="display:inline-block;padding:11px 20px;background:#000;color:#fff;text-decoration:none;font-weight:700">${escapeHtml(ctaLabel)}</a></p>
+        </div>
+        <div style="padding:12px 24px;background:#F8F8F8;border-top:1px solid #E5E5E5;font-size:11px;color:#666">
+          ${escapeHtml(exp.companyName)} · ${escapeHtml(exp.cityZip)} · Abmeldung jederzeit per Antwort an ${escapeHtml(exp.email)}
+        </div>
+      </div>`;
+
+      const r = await sendCloudflareTransactionalEmail({
+        to: target.email,
+        subject,
+        html: fullHtml,
+        text: fullText,
+        category: 'automation',
+        customHeaders: { 'List-Unsubscribe': `<mailto:${exp.email}?subject=unsubscribe>` },
+      });
+      if (r.ok) sentOk += 1;
+      else failed += 1;
+    }
+
+    res.json({
+      ok: sentOk > 0,
+      sentOk,
+      failed,
+      mailbox: store.mailbox,
+      message: `${sentOk} E-Mail(s) erfolgreich über ${exp.email} gesendet${
+        failed > 0 ? ` (${failed} fehlgeschlagen)` : ''
+      }.`,
+    });
+  });
+
+  app.delete('/api/admin/orders/:id', requireAdminAuth, (req: Request, res: Response) => {
+    store.orders = store.orders.filter((o) => o.id !== req.params.id);
+    persistStoreState();
+    res.json({ ok: true, orders: store.orders });
   });
 
   app.post('/api/admin/products/reorder', requireAdminAuth, (req: Request, res: Response) => {

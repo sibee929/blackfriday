@@ -30,10 +30,12 @@ import {
   Trash2,
   Truck,
   Upload,
+  Users,
   X,
 } from 'lucide-react';
 import { ColorOption, JacketProduct } from '../data/catalog';
 import { ExporterPublicInfo } from './AtelierSection';
+import { AdminMailboxCrmTab } from './AdminMailboxCrmTab';
 
 interface OrderShippingAddress {
   name: string;
@@ -147,6 +149,8 @@ interface AdminStateResponse {
   newsletter: NewsletterSubscriber[];
   oneEuroTestProductId: string | null;
   exporterSettings?: ExporterSettings;
+  unreadMailCount?: number;
+  crmCount?: number;
   cloudflareEmail?: CloudflareEmailState;
   integrations: AdminIntegrationsStatus;
 }
@@ -200,6 +204,7 @@ interface AnalyticsResponse {
     colorName?: string;
     valueEur?: number;
   }>;
+  baselineAt?: string | null;
 }
 
 interface ProductDraft {
@@ -274,7 +279,7 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
   const [adminState, setAdminState] = useState<AdminStateResponse | null>(null);
   const [exporterDraft, setExporterDraft] = useState<ExporterSettings>(DEFAULT_EXPORTER_SETTINGS);
   const [cfEmailDraft, setCfEmailDraft] = useState({
-    provider: 'resend' as 'cloudflare' | 'resend' | 'brevo',
+    provider: 'cloudflare' as 'cloudflare' | 'resend' | 'brevo',
     accountId: '5e776f999c3f76f4b1bcf03f2147c34d',
     apiToken: '',
     fromAddress: 'service@mrkshi.com',
@@ -352,7 +357,7 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
     if (data.cloudflareEmail) {
       setCfEmailDraft((prev) => ({
         ...prev,
-        provider: data.cloudflareEmail!.provider || 'resend',
+        provider: data.cloudflareEmail!.provider || 'cloudflare',
         accountId: data.cloudflareEmail!.accountId || '5e776f999c3f76f4b1bcf03f2147c34d',
         apiToken: '',
         fromAddress: data.cloudflareEmail!.fromAddress || 'service@mrkshi.com',
@@ -623,6 +628,30 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
       a.download = 'mrkshi-produkte.csv';
       a.click();
       URL.revokeObjectURL(url);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResetDashboardZero = async (resetAllRecords: boolean) => {
+    if (!token) return;
+    const confirmMsg = resetAllRecords
+      ? 'Wirklich ALLE Test-Bestellungen, Postfach, CRM & Traffic-Zähler auf 0 setzen (Backup wird auf dem Server gespeichert)?'
+      : 'Alle Traffic- & Analyse-Zähler jetzt auf 0 setzen, damit ab sofort nur neuer Live-Traffic gezählt wird?';
+    if (!window.confirm(confirmMsg)) return;
+    setBusyAction('reset-zero');
+    try {
+      const res = await fetch('/api/admin/analytics/reset', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({ resetAllRecords }),
+      });
+      const data = (await res.json()) as { message?: string };
+      await Promise.all([loadAdminState(token), loadAnalytics(token, analyticsDays)]);
+      setToastMsg(data.message ?? 'Zähler auf 0 gesetzt!');
     } finally {
       setBusyAction(null);
     }
@@ -1462,6 +1491,15 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
                     icon: BarChart3,
                   },
                   {
+                    id: 'newsletter' as const,
+                    label: `Postfach & CRM (${adminState?.crmCount ?? 0})${
+                      (adminState?.unreadMailCount ?? 0) > 0
+                        ? ` · ${adminState?.unreadMailCount} neu`
+                        : ''
+                    }`,
+                    icon: Users,
+                  },
+                  {
                     id: 'orders' as const,
                     label: `Bestellungen (${adminState?.orders.length ?? 0})`,
                     icon: ShoppingCart,
@@ -1475,11 +1513,6 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
                     id: 'products' as const,
                     label: `Produkt-Studio (${adminState?.products.length ?? 0})`,
                     icon: Package,
-                  },
-                  {
-                    id: 'newsletter' as const,
-                    label: `Newsletter (${adminState?.newsletter?.length ?? 0})`,
-                    icon: Mail,
                   },
                   {
                     id: 'integrations' as const,
@@ -1575,14 +1608,43 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
                       ))}
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {analytics?.baselineAt && (
+                        <span className="text-[11px] font-semibold text-emerald-800 bg-emerald-50 border border-emerald-200 px-2.5 py-1 rounded-lg">
+                          Live-Zählung seit{' '}
+                          {new Date(analytics.baselineAt).toLocaleString('de-DE', {
+                            day: '2-digit',
+                            month: '2-digit',
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      )}
+                      <button
+                        type="button"
+                        disabled={busyAction === 'reset-zero'}
+                        onClick={() => handleResetDashboardZero(false)}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-black/20 bg-white text-[12px] font-semibold hover:border-black cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" />
+                        <span>Traffic auf 0 setzen</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={busyAction === 'reset-zero'}
+                        onClick={() => handleResetDashboardZero(true)}
+                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-red-300 bg-red-50 text-red-800 text-[12px] font-bold hover:bg-red-100 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        <span>Alles auf 0 setzen</span>
+                      </button>
                       <button
                         type="button"
                         onClick={handleExportAnalyticsJson}
                         className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-black/20 text-[12px] font-semibold hover:border-black cursor-pointer"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        <span>Daten als JSON (für Tools/KI)</span>
+                        <span>JSON</span>
                       </button>
                     </div>
                   </div>
@@ -3843,54 +3905,25 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
                 </div>
               )}
 
-              {/* ================= TAB 4: NEWSLETTER ================= */}
-              {tab === 'newsletter' && adminState && (
-                <div className="space-y-4">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
-                    <div>
-                      <h4 className="text-[15px] font-bold text-black">
-                        Newsletter & Treue-Club ({adminState.newsletter?.length ?? 0})
-                      </h4>
-                      <p className="text-[12.5px] text-neutral-600">
-                        DSGVO-Opt-In + Gutschein TREUE10.
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={busyAction === 'export-newsletter'}
-                      onClick={handleExportNewsletterCsv}
-                      className="inline-flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-black text-white text-[12px] font-bold uppercase cursor-pointer"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>CSV exportieren</span>
-                    </button>
-                  </div>
-
-                  {!adminState.newsletter || adminState.newsletter.length === 0 ? (
-                    <div className="py-10 text-center text-neutral-500 border border-black/10 rounded-xl">
-                      Noch keine Newsletter-Anmeldungen vorhanden.
-                    </div>
-                  ) : (
-                    <div className="space-y-2">
-                      {adminState.newsletter.map((sub) => (
-                        <div
-                          key={sub.id}
-                          className="p-3.5 border border-black/15 rounded-xl flex flex-wrap items-center justify-between gap-2 text-[13px]"
-                        >
-                          <div>
-                            <p className="font-semibold text-black">{sub.email}</p>
-                            <p className="text-[11.5px] text-neutral-600">
-                              Farbe: {sub.preferredColor} · Code: {sub.voucherCode}
-                            </p>
-                          </div>
-                          <span className="text-[11.5px] font-mono text-neutral-500">
-                            {new Date(sub.createdAt).toLocaleString('de-DE')}
-                          </span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
+              {/* ================= TAB 4: POSTFACH, KUNDEN-CRM & AUTOMATION ================= */}
+              {tab === 'newsletter' && adminState && token && (
+                <AdminMailboxCrmTab
+                  token={token}
+                  cfConfigured={Boolean(adminState.cloudflareEmail?.configured)}
+                  cfAccountId={
+                    adminState.cloudflareEmail?.accountId || '5e776f999c3f76f4b1bcf03f2147c34d'
+                  }
+                  cfHasToken={Boolean(adminState.cloudflareEmail?.hasApiToken)}
+                  cfFromAddress={adminState.cloudflareEmail?.fromAddress || 'service@mrkshi.com'}
+                  cfFromName={adminState.cloudflareEmail?.fromName || 'MRKSHI Atelier'}
+                  autoOrderConfirmation={
+                    adminState.cloudflareEmail?.autoOrderConfirmation !== false
+                  }
+                  autoTrackingEmail={adminState.cloudflareEmail?.autoTrackingEmail !== false}
+                  autoVoucherWelcome={adminState.cloudflareEmail?.autoVoucherWelcome !== false}
+                  onToast={(msg) => setToastMsg(msg)}
+                  onRefreshParent={() => loadAdminState(token)}
+                />
               )}
 
               {/* ================= TAB 5: INTEGRATIONS & PIXEL ================= */}
