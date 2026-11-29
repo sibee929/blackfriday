@@ -127,6 +127,7 @@ interface ExporterSettings {
 }
 
 interface CloudflareEmailConfig {
+  provider?: 'cloudflare' | 'resend' | 'brevo';
   accountId: string;
   apiToken: string;
   fromAddress: string;
@@ -254,8 +255,16 @@ function createDefaultState(): StoreState {
     },
     exporterSettings: createDefaultExporterSettings(),
     cloudflareEmail: {
-      accountId: cleanEnvSecret(process.env.CLOUDFLARE_ACCOUNT_ID),
+      provider: cleanEnvSecret(process.env.RESEND_API_KEY)
+        ? 'resend'
+        : cleanEnvSecret(process.env.BREVO_API_KEY)
+        ? 'brevo'
+        : 'resend',
+      accountId:
+        cleanEnvSecret(process.env.CLOUDFLARE_ACCOUNT_ID) || '5e776f999c3f76f4b1bcf03f2147c34d',
       apiToken:
+        cleanEnvSecret(process.env.RESEND_API_KEY) ||
+        cleanEnvSecret(process.env.BREVO_API_KEY) ||
         cleanEnvSecret(process.env.CLOUDFLARE_EMAIL_API_TOKEN) ||
         cleanEnvSecret(process.env.CLOUDFLARE_API_TOKEN),
       fromAddress: cleanEnvSecret(process.env.CLOUDFLARE_EMAIL_FROM) || 'service@mrkshi.com',
@@ -852,12 +861,25 @@ async function dispatchOrderNotifications(
 
 function resolveCloudflareEmailCredentials() {
   const cfg = store.cloudflareEmail;
+  const provider: 'cloudflare' | 'resend' | 'brevo' =
+    cfg.provider === 'cloudflare' || cfg.provider === 'brevo' || cfg.provider === 'resend'
+      ? cfg.provider
+      : cfg.apiToken?.startsWith('re_') || cleanEnvSecret(process.env.RESEND_API_KEY)
+      ? 'resend'
+      : cfg.apiToken?.startsWith('xkeysib-') || cleanEnvSecret(process.env.BREVO_API_KEY)
+      ? 'brevo'
+      : cfg.accountId && cfg.apiToken
+      ? 'cloudflare'
+      : 'resend';
+
   const accountId = (
     cleanEnvSecret(process.env.CLOUDFLARE_ACCOUNT_ID) ||
     cfg.accountId ||
-    ''
+    '5e776f999c3f76f4b1bcf03f2147c34d'
   ).trim();
   const apiToken = (
+    (provider === 'resend' ? cleanEnvSecret(process.env.RESEND_API_KEY) : '') ||
+    (provider === 'brevo' ? cleanEnvSecret(process.env.BREVO_API_KEY) : '') ||
     cleanEnvSecret(process.env.CLOUDFLARE_EMAIL_API_TOKEN) ||
     cleanEnvSecret(process.env.CLOUDFLARE_API_TOKEN) ||
     cfg.apiToken ||
@@ -867,8 +889,14 @@ function resolveCloudflareEmailCredentials() {
     .trim()
     .toLowerCase();
   const fromName = (cfg.fromName || 'MRKSHI Atelier').trim();
+  const configured =
+    provider === 'cloudflare'
+      ? Boolean(accountId && apiToken && fromAddress.includes('@'))
+      : Boolean(apiToken && fromAddress.includes('@'));
+
   return {
-    configured: Boolean(accountId && apiToken && fromAddress.includes('@')),
+    provider,
+    configured,
     accountId,
     apiToken,
     fromAddress,
@@ -897,7 +925,7 @@ async function sendCloudflareTransactionalEmail(params: {
   if (!creds.configured) {
     return {
       ok: false,
-      detail: 'Cloudflare Email Sending noch nicht verbunden (Account-ID & API-Token fehlen).',
+      detail: 'E-Mail-Versand noch nicht verbunden (API-Key fehlt im System-Tab).',
     };
   }
   const toClean = params.to.trim().toLowerCase();
@@ -905,6 +933,78 @@ async function sendCloudflareTransactionalEmail(params: {
     return { ok: false, detail: 'Ungültige Empfänger-E-Mail-Adresse.' };
   }
 
+  // 1. Free-tier Resend.com API (3,000/mo free, 1-click Cloudflare DNS auto-setup, no Workers Paid needed)
+  if (creds.provider === 'resend') {
+    try {
+      const resp = await fetch('https://api.resend.com/emails', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.apiToken}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          from: `${creds.fromName} <${creds.fromAddress}>`,
+          to: [toClean],
+          reply_to: creds.fromAddress,
+          subject: params.subject,
+          html: params.html,
+          text: params.text,
+        }),
+      });
+      const raw = await resp.text();
+      if (!resp.ok) {
+        return { ok: false, detail: `Resend API (${resp.status}): ${raw.slice(0, 180)}` };
+      }
+      return {
+        ok: true,
+        status: 'sent',
+        detail: `Gesendet an ${toClean} über Resend (${creds.fromAddress})`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        detail: err instanceof Error ? err.message : 'Netzwerkfehler zu Resend API.',
+      };
+    }
+  }
+
+  // 2. Free-tier Brevo API (300/day free + supports Raritäten newsletters)
+  if (creds.provider === 'brevo') {
+    try {
+      const resp = await fetch('https://api.brevo.com/v3/smtp/email', {
+        method: 'POST',
+        headers: {
+          'api-key': creds.apiToken,
+          'Content-Type': 'application/json',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify({
+          sender: { name: creds.fromName, email: creds.fromAddress },
+          to: [{ email: toClean }],
+          replyTo: { email: creds.fromAddress, name: creds.fromName },
+          subject: params.subject,
+          htmlContent: params.html,
+          textContent: params.text,
+        }),
+      });
+      const raw = await resp.text();
+      if (!resp.ok) {
+        return { ok: false, detail: `Brevo API (${resp.status}): ${raw.slice(0, 180)}` };
+      }
+      return {
+        ok: true,
+        status: 'sent',
+        detail: `Gesendet an ${toClean} über Brevo (${creds.fromAddress})`,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        detail: err instanceof Error ? err.message : 'Netzwerkfehler zu Brevo API.',
+      };
+    }
+  }
+
+  // 3. Native Cloudflare Email Sending REST API (requires Cloudflare Workers Paid $5/mo)
   try {
     const resp = await fetch(
       `https://api.cloudflare.com/client/v4/accounts/${encodeURIComponent(creds.accountId)}/email/sending/send`,
@@ -2405,6 +2505,7 @@ async function startServer() {
       oneEuroTestProductId: store.oneEuroTestProductId,
       exporterSettings: store.exporterSettings,
       cloudflareEmail: {
+        provider: cfEmail.provider,
         configured: cfEmail.configured,
         accountId: cfEmail.accountId,
         hasApiToken: Boolean(cfEmail.apiToken),
@@ -2434,6 +2535,7 @@ async function startServer() {
 
   app.put('/api/admin/cloudflare-email', requireAdminAuth, (req: Request, res: Response) => {
     const body = (req.body ?? {}) as {
+      provider?: unknown;
       accountId?: unknown;
       apiToken?: unknown;
       fromAddress?: unknown;
@@ -2444,6 +2546,9 @@ async function startServer() {
     };
 
     const cur = store.cloudflareEmail;
+    if (body.provider === 'cloudflare' || body.provider === 'resend' || body.provider === 'brevo') {
+      cur.provider = body.provider;
+    }
     if (typeof body.accountId === 'string') {
       cur.accountId = body.accountId.trim().slice(0, 80);
     }
@@ -2471,6 +2576,7 @@ async function startServer() {
     res.json({
       ok: true,
       cloudflareEmail: {
+        provider: resolved.provider,
         configured: resolved.configured,
         accountId: resolved.accountId,
         hasApiToken: Boolean(resolved.apiToken),
@@ -2481,8 +2587,8 @@ async function startServer() {
         autoVoucherWelcome: resolved.autoVoucherWelcome,
       },
       message: resolved.configured
-        ? `Cloudflare Email Sending verbunden (${resolved.fromAddress}).`
-        : 'Einstellungen gespeichert (bitte Account-ID & API-Token ergänzen).',
+        ? `E-Mail-Versand (${resolved.provider.toUpperCase()}) verbunden über ${resolved.fromAddress}.`
+        : 'Einstellungen gespeichert (bitte noch API-Key eintragen).',
     });
   });
 

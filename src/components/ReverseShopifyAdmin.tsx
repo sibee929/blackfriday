@@ -117,6 +117,7 @@ interface NewsletterSubscriber {
 }
 
 interface CloudflareEmailState {
+  provider?: 'cloudflare' | 'resend' | 'brevo';
   configured: boolean;
   accountId: string;
   hasApiToken: boolean;
@@ -273,7 +274,8 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
   const [adminState, setAdminState] = useState<AdminStateResponse | null>(null);
   const [exporterDraft, setExporterDraft] = useState<ExporterSettings>(DEFAULT_EXPORTER_SETTINGS);
   const [cfEmailDraft, setCfEmailDraft] = useState({
-    accountId: '',
+    provider: 'resend' as 'cloudflare' | 'resend' | 'brevo',
+    accountId: '5e776f999c3f76f4b1bcf03f2147c34d',
     apiToken: '',
     fromAddress: 'service@mrkshi.com',
     fromName: 'MRKSHI Atelier',
@@ -350,7 +352,8 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
     if (data.cloudflareEmail) {
       setCfEmailDraft((prev) => ({
         ...prev,
-        accountId: data.cloudflareEmail!.accountId || '',
+        provider: data.cloudflareEmail!.provider || 'resend',
+        accountId: data.cloudflareEmail!.accountId || '5e776f999c3f76f4b1bcf03f2147c34d',
         apiToken: '',
         fromAddress: data.cloudflareEmail!.fromAddress || 'service@mrkshi.com',
         fromName: data.cloudflareEmail!.fromName || 'MRKSHI Atelier',
@@ -3984,7 +3987,7 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
                     </div>
                   </div>
 
-                  {/* Cloudflare Email Sending Setup & Live Test */}
+                  {/* Domain Email Sending Setup (Resend Free 0€ / Brevo Free 0€ / Cloudflare Workers Paid) */}
                   <form
                     onSubmit={handleSaveCloudflareEmail}
                     className="p-5 rounded-xl border-2 border-black bg-white space-y-4"
@@ -3992,46 +3995,82 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
                         <span className="inline-block px-2 py-0.5 rounded bg-black text-white text-[10.5px] font-bold uppercase tracking-wider">
-                          CLOUDFLARE EMAIL SERVICE · SERVICE@MRKSHI.COM
+                          DOMAIN E-MAIL VERSAND · SERVICE@MRKSHI.COM
                         </span>
                         <h4 className="mt-1.5 text-[16px] font-bold text-black">
-                          Transaktions-E-Mails direkt über eure Cloudflare-Domain versenden
+                          E-Mails über service@mrkshi.com senden (0 € Free-Tarif mit Resend/Brevo
+                          oder Cloudflare Paid)
                         </h4>
                         <p className="text-[12.5px] text-neutral-600 mt-0.5">
-                          1. Im Cloudflare-Dashboard unter{' '}
-                          <strong>Compute &amp; AI → Email Service → Email Sending</strong> einmal{' '}
-                          <strong>mrkshi.com onboarden</strong> (setzt SPF &amp; DKIM automatisch).
-                          2. Einen API-Token mit Berechtigung <strong>Email Sending: Edit</strong>{' '}
-                          erstellen und unten eintragen.
+                          <strong>Empfangen</strong> läuft kostenlos über{' '}
+                          <em>Cloudflare Email Routing</em>. Fürs <strong>Senden</strong> im
+                          kostenlosen Tarif empfehlen wir <strong>Resend.com (0 €)</strong> — hat
+                          einen 1-Klick-Button „Sign in to Cloudflare“ (legt DKIM/SPF automatisch an,
+                          ohne Workers Paid!).
                         </p>
                       </div>
-                      <a
-                        href="https://dash.cloudflare.com/?to=/:account/email-service"
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-black bg-neutral-50 text-[12px] font-bold hover:bg-black hover:text-white"
-                      >
-                        <span>Cloudflare Email öffnen</span>
-                        <ExternalLink className="w-3.5 h-3.5" />
-                      </a>
+                      <div className="flex flex-wrap gap-1.5">
+                        <a
+                          href="https://resend.com/domains"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg bg-black text-white text-[12px] font-bold hover:bg-neutral-800"
+                        >
+                          <span>Resend (0 € + Auto-Cloudflare)</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                        <a
+                          href="https://dash.cloudflare.com/5e776f999c3f76f4b1bcf03f2147c34d/email-service/sending/onboarding"
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg border border-black bg-neutral-50 text-[12px] font-bold hover:bg-black hover:text-white"
+                        >
+                          <span>Cloudflare Email</span>
+                          <ExternalLink className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-[12.5px]">
                       <label className="block">
-                        <span className="font-bold">Cloudflare Account-ID</span>
-                        <input
-                          value={cfEmailDraft.accountId}
+                        <span className="font-bold">Versand-Anbieter</span>
+                        <select
+                          value={cfEmailDraft.provider}
                           onChange={(e) =>
-                            setCfEmailDraft({ ...cfEmailDraft, accountId: e.target.value })
+                            setCfEmailDraft({
+                              ...cfEmailDraft,
+                              provider: e.target.value as 'resend' | 'brevo' | 'cloudflare',
+                            })
                           }
-                          placeholder="32-stellige Account-ID"
-                          className="mt-1 w-full h-9 px-3 rounded-lg border border-black/20 font-mono text-[12px]"
-                        />
+                          className="mt-1 w-full h-9 px-2.5 rounded-lg border border-black/20 bg-white font-semibold"
+                        >
+                          <option value="resend">Resend.com (0 € · Empfohlen)</option>
+                          <option value="brevo">Brevo.com (0 € · inkl. Newsletter)</option>
+                          <option value="cloudflare">Cloudflare Email (Workers Paid $5)</option>
+                        </select>
                       </label>
+
+                      {cfEmailDraft.provider === 'cloudflare' && (
+                        <label className="block">
+                          <span className="font-bold">Cloudflare Account-ID</span>
+                          <input
+                            value={cfEmailDraft.accountId}
+                            onChange={(e) =>
+                              setCfEmailDraft({ ...cfEmailDraft, accountId: e.target.value })
+                            }
+                            placeholder="5e776f999c3f76f4b1bcf03f2147c34d"
+                            className="mt-1 w-full h-9 px-3 rounded-lg border border-black/20 font-mono text-[12px]"
+                          />
+                        </label>
+                      )}
 
                       <label className="block">
                         <span className="font-bold">
-                          Cloudflare Email API-Token{' '}
+                          {cfEmailDraft.provider === 'resend'
+                            ? 'Resend API-Key (re_...)'
+                            : cfEmailDraft.provider === 'brevo'
+                            ? 'Brevo API-Key (xkeysib-...)'
+                            : 'Cloudflare Email API-Token'}{' '}
                           {adminState.cloudflareEmail?.hasApiToken ? '(✓ hinterlegt)' : ''}
                         </span>
                         <input
@@ -4043,7 +4082,11 @@ export const ReverseShopifyAdmin: React.FC<ReverseShopifyAdminProps> = ({
                           placeholder={
                             adminState.cloudflareEmail?.hasApiToken
                               ? '•••••••• (leer lassen zum Behalten)'
-                              : 'Bearer Token einfügen…'
+                              : cfEmailDraft.provider === 'resend'
+                              ? 're_...'
+                              : cfEmailDraft.provider === 'brevo'
+                              ? 'xkeysib-...'
+                              : 'Bearer Token…'
                           }
                           className="mt-1 w-full h-9 px-3 rounded-lg border border-black/20 font-mono text-[12px]"
                         />
