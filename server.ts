@@ -1964,22 +1964,6 @@ async function startServer() {
         status: 'received',
       });
 
-      const tgToken = cleanEnvSecret(process.env.TELEGRAM_BOT_TOKEN);
-      const tgChatId = cleanEnvSecret(process.env.TELEGRAM_CHAT_ID);
-      if (tgToken && tgChatId) {
-        fetch(`https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            chat_id: tgChatId,
-            text: `📩 NEUE E-MAIL IM MRKSHI POSTFACH\nVon: ${fromName} <${fromAddress}>\nBetreff: ${savedMsg.subject}${
-              matchedOrder ? `\nBestellung: ${matchedOrder.id}` : ''
-            }\n\n${savedMsg.text.slice(0, 450)}`,
-            disable_web_page_preview: true,
-          }),
-        }).catch(() => {});
-      }
-
       res.json({ ok: true, id: savedMsg.id });
     }
   );
@@ -2335,9 +2319,18 @@ async function startServer() {
       persistStoreState();
     }
 
-    const n8nUrl = (process.env.N8N_WEBHOOK_URL ?? '').trim();
-    if (n8nUrl && isSafeWebhookUrl(n8nUrl)) {
-      fetch(n8nUrl, {
+    // Store lead directly in Admin CRM ONLY (do NOT trigger N8N_WEBHOOK_URL / Telegram purchase channel)
+    upsertCrmContact({
+      email,
+      preferredLeathers: preferredColor,
+      addTags: ['Raritäten-Liste'],
+    });
+    persistStoreState();
+
+    // Optional separate lead webhook ONLY if N8N_LEAD_WEBHOOK_URL is explicitly configured
+    const leadWebhookUrl = cleanEnvSecret(process.env.N8N_LEAD_WEBHOOK_URL);
+    if (leadWebhookUrl && isSafeWebhookUrl(leadWebhookUrl)) {
+      fetch(leadWebhookUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -2347,20 +2340,6 @@ async function startServer() {
           preferredColor,
           voucherCode,
           subscribedAt: new Date().toISOString(),
-        }),
-      }).catch(() => {});
-    }
-
-    const tgToken = (process.env.TELEGRAM_BOT_TOKEN ?? '').trim();
-    const tgChatId = (process.env.TELEGRAM_CHAT_ID ?? '').trim();
-    if (tgToken && tgChatId) {
-      fetch(`https://api.telegram.org/bot${encodeURIComponent(tgToken)}/sendMessage`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          chat_id: tgChatId,
-          text: `💌 NEUER VIP RARITÄTEN & NEWSLETTER-KUNDE\n📧 ${email}\n🧥 Leder- & Muster-Wunsch: ${preferredColor}\n🎟️ Code: ${voucherCode}`,
-          disable_web_page_preview: true,
         }),
       }).catch(() => {});
     }
